@@ -19,7 +19,7 @@ const PORT = 8099;
 const VERSION = "0.15.0";
 // Versione del renderer lato citofono (SchedaPage.qml + blocco watcher).
 // Bumpare SOLO quando cambiano quei file, cosi\' l\'add-on sa se il citofono e\' da aggiornare.
-const RENDERER_VERSION = "22";
+const RENDERER_VERSION = "23";
 
 const SUPERVISOR_TOKEN = process.env.SUPERVISOR_TOKEN;
 const HA_API = "http://supervisor/core/api";
@@ -1285,6 +1285,24 @@ let backlightOn = null; // null = non ancora letto
 let backlightLevel = null; // 0-100, null = non ancora letto
 let lastSetLevel = 100; // ultimo livello impostato dall'entita' luce — usato quando "mostra" deve riaccendere, per non perdere una dimmerazione voluta
 let backlightQueue = [];
+// Long-poll: la GUI del citofono tiene aperta UNA richiesta (?wait=N secondi)
+// invece di interrogare ogni 300 ms. Ogni richiesta fatta dal QML lascia un po'
+// di memoria nella GUI nativa (Qt 5.10 su i.MX6): ~3 richieste/s bastavano a
+// farla crescere di ~10 MB/h fino all'OOM e al riavvio del citofono.
+let backlightWaiter = null; // { res, timer }
+function answerBacklightWaiter() {
+    const w = backlightWaiter;
+    if (!w) return;
+    backlightWaiter = null;
+    clearTimeout(w.timer);
+    const pending = backlightQueue;
+    backlightQueue = [];
+    try { w.res.json({ commands: pending }); } catch (e) {}
+}
+function pushBacklightCommand(cmd) {
+    backlightQueue.push(cmd);
+    answerBacklightWaiter();
+}
 
 async function pollBacklightOnce() {
     try {
@@ -1354,7 +1372,7 @@ function forceBacklightViaSysfs(mode, level) {
 }
 
 function queueBacklightOn() {
-    backlightQueue.push({ on: true }); // mantiene sincronizzato lo stato interno di Qt (screenState)
+    pushBacklightCommand({ on: true }); // mantiene sincronizzato lo stato interno di Qt (screenState)
     // Usa l'ultimo livello impostato dall'entita' luce, non sempre il
     // massimo — altrimenti "mostra" cancellerebbe una dimmerazione voluta
     // ogni volta che riaccende lo schermo.
@@ -1366,7 +1384,7 @@ app.post("/api/backlight-command", (req, res) => {
     if (b.on) {
         queueBacklightOn();
     } else {
-        backlightQueue.push({ on: false });
+        pushBacklightCommand({ on: false });
         forceBacklightViaSysfs('off');
     }
     res.json({ ok: true });
@@ -1412,9 +1430,25 @@ app.post("/api/backlight-force", async (req, res) => {
 });
 
 app.get("/api/backlight-pending", (req, res) => {
-    const pending = backlightQueue;
-    backlightQueue = [];
-    res.json({ commands: pending });
+    const wait = Math.max(0, Math.min(30, parseInt(req.query.wait, 10) || 0));
+    // Senza ?wait (renderer vecchi) o con comandi gia' in coda: risposta immediata.
+    if (!wait || backlightQueue.length) {
+        const pending = backlightQueue;
+        backlightQueue = [];
+        return res.json({ commands: pending });
+    }
+    // Una sola attesa alla volta: una richiesta precedente rimasta appesa
+    // (es. GUI riavviata) viene chiusa vuota e sostituita da questa.
+    if (backlightWaiter) {
+        const old = backlightWaiter;
+        backlightWaiter = null;
+        clearTimeout(old.timer);
+        try { old.res.json({ commands: [] }); } catch (e) {}
+    }
+    const w = { res, timer: null };
+    w.timer = setTimeout(() => { if (backlightWaiter === w) answerBacklightWaiter(); }, wait * 1000);
+    backlightWaiter = w;
+    res.on("close", () => { if (backlightWaiter === w) { clearTimeout(w.timer); backlightWaiter = null; } });
 });
 
 // Diagnostica: testa la sola connettivita' TCP verso citofono:5900, senza

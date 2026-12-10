@@ -31,7 +31,27 @@ const END = "// END C100X-HA-MAINPAGE";
 
 let src = fs.readFileSync(file, "utf8");
 
+// Pulizia: il blocco delle schede appartiene SOLO a main.qml. Se in passato
+// patch-scheda-qml.js e' stato lanciato per errore su MainPage.qml (trovato
+// sul campo: copia di luglio con addonBase "http://IP_HA:8099"), quel blocco
+// resta per sempre: duplica i watcher (XHR ogni 300 ms + ogni 1 s verso un
+// host inesistente) e contribuisce alla crescita di memoria della GUI fino
+// all'OOM. Lo togliamo qui, a ogni installazione.
+const SB = "// ===== BEGIN C100X-HA-SCHEDE =====", SE = "// ===== END C100X-HA-SCHEDE =====";
+let cleaned = false;
+{
+    const i = src.indexOf(SB), j = src.indexOf(SE);
+    if (i >= 0 && j > i) {
+        let start = src.lastIndexOf("\n", i); if (start < 0) start = 0;
+        let end = j + SE.length; if (src[end] === "\r") end++; if (src[end] === "\n") end++;
+        src = src.slice(0, start) + src.slice(end);
+        cleaned = true;
+        console.log("MainPage.qml: rimosso blocco schede residuo (non deve stare qui).");
+    }
+}
+
 if (src.indexOf(BEGIN) >= 0) {
+    if (cleaned) fs.writeFileSync(file, src, "utf8");
     console.log("MainPage.qml gia' patchato, nessuna modifica necessaria.");
     process.exit(0);
 }

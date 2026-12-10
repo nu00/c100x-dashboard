@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.15.1
+
+**🇮🇹 Italiano**
+
+- **Corretto il riavvio spontaneo del citofono** (schermo che si spegne, tono di riaggancio, poi ripartenza da solo): la GUI nativa del citofono (`BtClass100`) cresceva di ~12-13 MB/h fino a esaurire la RAM; il kernel la uccideva (OOM) e il demone BTicino riavviava tutto. Causa: troppe richieste HTTP periodiche dal QML, ognuna delle quali lascia memoria nella GUI.
+  - I comandi della retroilluminazione passano ora in **long-poll** (una richiesta aperta, risposta immediata quando c'e' un comando) invece di un'interrogazione ogni 300 ms.
+  - L'installazione **rimuove un blocco schede residuo da `MainPage.qml`** (finito li' per errore in una vecchia installazione manuale, con indirizzo `http://IP_HA:8099`): duplicava tutti i watcher verso un host inesistente.
+  - La scheda non viene piu' ricostruita ogni secondo: si aggiorna solo quando il contenuto cambia, e gli elementi grafici pesanti (Canvas) vengono creati solo dove servono.
+- La riaffermazione di `ForcedNormal` (0.15.0) non avviene piu' durante una chiamata o un'apertura gestita dal firmware.
+- **Richiede l'aggiornamento dell'add-on e poi una nuova installazione via SSH** (renderer QML versione 23).
+
+**🇬🇧 English**
+
+- **Fixed the intercom rebooting on its own** (screen goes off, hang-up tone, then it restarts by itself): the intercom's native GUI (`BtClass100`) grew by ~12-13 MB/h until RAM ran out; the kernel killed it (OOM) and the BTicino daemon rebooted everything. Cause: too many periodic HTTP requests from the QML, each of which leaves memory behind in the GUI.
+  - Backlight commands now use **long-polling** (one open request, answered immediately when a command arrives) instead of polling every 300 ms.
+  - The install now **removes a leftover screens block from `MainPage.qml`** (left there by mistake by an old manual install, pointing at `http://IP_HA:8099`): it duplicated every watcher against a non-existent host.
+  - The screen is no longer rebuilt every second: it only updates when its content changes, and heavy graphic elements (Canvas) are created only where needed.
+- The `ForcedNormal` reassertion (0.15.0) no longer happens during a call or a firmware-handled door opening.
+- **Requires updating the add-on and then a new SSH install** (QML renderer version 23).
+
 ## 0.15.0
 
 **🇮🇹 Italiano**

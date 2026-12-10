@@ -122,117 +122,130 @@ FocusScope {
     }
     property color bgColor: (root.schedaData && root.schedaData.background) ? root.schedaData.background : "#000000"
 
+    // ---- Perche' i Repeater qui NON usano direttamente gli array come model ----
+    // Il watcher in main.qml riceve la scheda ogni secondo. Se il model di un
+    // Repeater e' un array JS, OGNI nuova assegnazione (anche identica) distrugge
+    // e ricrea tutti i delegate: con una scheda a video significava ricostruire
+    // l'intera scena una volta al secondo (Text, Rectangle, Canvas, Image per
+    // ogni elemento). Su Qt 5.7 / i.MX6 quella memoria non torna al sistema:
+    // la GUI nativa cresceva fino all'OOM (osservato: BtClass100 a 292 MB su
+    // 496, ucciso dal kernel, citofono riavviato dal demone BTicino).
+    // Ora il model e' solo un CONTEGGIO: i delegate vengono ricreati solo se
+    // cambia il numero di elementi; i valori si aggiornano via binding.
+    property int bgRectCount: root.backgroundRects.length
     Repeater {
-        model: root.backgroundRects
+        model: root.bgRectCount
         Rectangle {
-            x: modelData.x; y: modelData.y
-            width: modelData.w; height: modelData.h
+            property var r: root.backgroundRects[index] || { x: 0, y: 0, w: 0, h: 0 }
+            x: r.x; y: r.y
+            width: r.w; height: r.h
             color: root.bgColor
         }
     }
 
+    property int elemCount: (root.schedaData && root.schedaData.elements) ? root.schedaData.elements.length : 0
     Repeater {
-        model: (root.schedaData && root.schedaData.elements) ? root.schedaData.elements : []
+        model: root.elemCount
 
         delegate: Item {
-            x: modelData.x || 0
-            y: modelData.y || 0
-            width: modelData.w || 10
-            height: modelData.h || 10
-            rotation: modelData.rotation ? modelData.rotation : 0
+            id: elem
+            // Elemento corrente letto per indice: cambia valore senza ricreare il delegate.
+            property var m: (root.schedaData && root.schedaData.elements && root.schedaData.elements[index]) ? root.schedaData.elements[index] : ({})
+            x: m.x || 0
+            y: m.y || 0
+            width: m.w || 10
+            height: m.h || 10
+            rotation: m.rotation ? m.rotation : 0
 
             // Testo / valore sensore
             Text {
-                visible: modelData.type === "text" || modelData.type === "entity" || modelData.type === "template"
+                visible: elem.m.type === "text" || elem.m.type === "entity" || elem.m.type === "template"
                 anchors.fill: parent
-                color: modelData.color || "white"
+                color: elem.m.color || "white"
                 font.family: root.uiFont
-                font.pixelSize: modelData.fontSize || 24
-                font.bold: modelData.bold ? true : false
+                font.pixelSize: elem.m.fontSize || 24
+                font.bold: elem.m.bold ? true : false
                 wrapMode: Text.WordWrap
                 // Gli elementi "template" arrivano gia' come HTML (markdown convertito):
                 // usiamo RichText per renderli; gli altri restano testo semplice.
-                textFormat: modelData.rich ? Text.RichText : Text.PlainText
-                horizontalAlignment: modelData.align === "center" ? Text.AlignHCenter
-                                    : modelData.align === "right" ? Text.AlignRight : Text.AlignLeft
+                textFormat: elem.m.rich ? Text.RichText : Text.PlainText
+                horizontalAlignment: elem.m.align === "center" ? Text.AlignHCenter
+                                    : elem.m.align === "right" ? Text.AlignRight : Text.AlignLeft
                 verticalAlignment: Text.AlignTop
-                text: modelData.type === "text" ? (modelData.text || "")
-                     : modelData.type === "template" ? (modelData.value || "")
-                     : fmtEntity(modelData)
+                text: !visible ? ""
+                     : elem.m.type === "text" ? (elem.m.text || "")
+                     : elem.m.type === "template" ? (elem.m.value || "")
+                     : fmtEntity(elem.m)
             }
 
             // Rettangolo
             Rectangle {
-                visible: modelData.type === "rect"
+                visible: elem.m.type === "rect"
                 anchors.fill: parent
-                color: modelData.fill || "white"
+                color: elem.m.fill || "white"
             }
 
             // Cerchio (ellisse se non quadrato approssimata)
             Rectangle {
-                visible: modelData.type === "circle"
+                visible: elem.m.type === "circle"
                 anchors.fill: parent
                 radius: Math.min(width, height) / 2
-                color: modelData.fill || "white"
+                color: elem.m.fill || "white"
             }
 
-            // Triangolo
-            Canvas {
-                visible: modelData.type === "triangle"
+            // Triangolo / freccia: ogni Canvas alloca un proprio buffer immagine,
+            // quindi lo creiamo SOLO per gli elementi che ne hanno bisogno
+            // (prima ogni elemento, di qualunque tipo, ne istanziava due).
+            Loader {
                 anchors.fill: parent
-                onPaint: {
-                    var ctx = getContext("2d");
-                    ctx.clearRect(0, 0, width, height);
-                    ctx.fillStyle = modelData.fill || "white";
-                    ctx.beginPath();
-                    ctx.moveTo(width / 2, 0);
-                    ctx.lineTo(width, height);
-                    ctx.lineTo(0, height);
-                    ctx.closePath();
-                    ctx.fill();
+                active: elem.m.type === "triangle" || elem.m.type === "arrow"
+                sourceComponent: Component {
+                    Canvas {
+                        property var mm: elem.m
+                        onMmChanged: requestPaint()
+                        onWidthChanged: requestPaint()
+                        onHeightChanged: requestPaint()
+                        Component.onCompleted: requestPaint()
+                        onPaint: {
+                            var ctx = getContext("2d");
+                            ctx.clearRect(0, 0, width, height);
+                            var col = mm.fill || "white";
+                            ctx.fillStyle = col;
+                            if (mm.type === "triangle") {
+                                ctx.beginPath();
+                                ctx.moveTo(width / 2, 0);
+                                ctx.lineTo(width, height);
+                                ctx.lineTo(0, height);
+                                ctx.closePath();
+                                ctx.fill();
+                            } else {
+                                var t = mm.thickness || 6;
+                                var cy = height / 2;
+                                ctx.strokeStyle = col; ctx.lineWidth = t;
+                                ctx.beginPath(); ctx.moveTo(0, cy); ctx.lineTo(width - t * 2.4, cy); ctx.stroke();
+                                ctx.beginPath();
+                                ctx.moveTo(width, cy);
+                                ctx.lineTo(width - t * 2.4, cy - t * 1.8);
+                                ctx.lineTo(width - t * 2.4, cy + t * 1.8);
+                                ctx.closePath(); ctx.fill();
+                            }
+                        }
+                    }
                 }
-                onVisibleChanged: requestPaint()
-                onWidthChanged: requestPaint()
-                onHeightChanged: requestPaint()
-                Component.onCompleted: requestPaint()
             }
 
             // Linea
             Rectangle {
-                visible: modelData.type === "line"
+                visible: elem.m.type === "line"
                 anchors.verticalCenter: parent.verticalCenter
                 width: parent.width
-                height: modelData.thickness || 6
-                color: modelData.fill || "white"
+                height: elem.m.thickness || 6
+                color: elem.m.fill || "white"
             }
 
-            // Freccia (linea + punta)
-            Canvas {
-                visible: modelData.type === "arrow"
-                anchors.fill: parent
-                onPaint: {
-                    var ctx = getContext("2d");
-                    ctx.clearRect(0, 0, width, height);
-                    var t = modelData.thickness || 6;
-                    var cy = height / 2;
-                    var col = modelData.fill || "white";
-                    ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = t;
-                    ctx.beginPath(); ctx.moveTo(0, cy); ctx.lineTo(width - t * 2.4, cy); ctx.stroke();
-                    ctx.beginPath();
-                    ctx.moveTo(width, cy);
-                    ctx.lineTo(width - t * 2.4, cy - t * 1.8);
-                    ctx.lineTo(width - t * 2.4, cy + t * 1.8);
-                    ctx.closePath(); ctx.fill();
-                }
-                onVisibleChanged: requestPaint()
-                onWidthChanged: requestPaint()
-                onHeightChanged: requestPaint()
-                Component.onCompleted: requestPaint()
-            }
-
-            // Immagine / icona
+            // Immagine / icona (source vuota per gli altri tipi: nessuna allocazione)
             Image {
-                visible: modelData.type === "image" || modelData.type === "icon"
+                visible: elem.m.type === "image" || elem.m.type === "icon"
                 anchors.fill: parent
                 fillMode: Image.PreserveAspectFit
                 cache: true
@@ -242,7 +255,7 @@ FocusScope {
                 // senza questo, le icone MDI (viewBox 24x24) venivano scalate da 24px e risultavano sgranate.
                 sourceSize.width: Math.max(1, Math.round(width))
                 sourceSize.height: Math.max(1, Math.round(height))
-                source: root.imgSource(modelData, Math.max(width, height))
+                source: visible ? root.imgSource(elem.m, Math.max(width, height)) : ""
             }
         }
     }

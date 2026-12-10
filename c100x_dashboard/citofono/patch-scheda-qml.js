@@ -47,26 +47,63 @@ const BLOCK = `
     // chiamata in arrivo puo' disallinearsi dalla realta' — osservato).
     // Restano solo i comandi accendi/spegni: azionare davvero lo schermo
     // richiede comunque l'API di Qt, quella parte non si puo' spostare fuori.
+    // Comandi luce in LONG-POLL: una sola richiesta aperta alla volta, l'add-on
+    // risponde appena arriva un comando (o dopo 25 s a vuoto) e se ne apre
+    // subito un'altra. Prima era un XHR ogni 300 ms: ogni richiesta lascia un
+    // po' di memoria nella GUI nativa e ~3/s la facevano crescere fino all'OOM
+    // (BtClass100 ucciso dal kernel, citofono riavviato dal demone BTicino).
+    function backlightLongPoll() {
+        var xhr = new XMLHttpRequest();
+        backlightPoller.current = xhr;
+        backlightPoller.startedAt = Date.now();
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState !== XMLHttpRequest.DONE) return;
+            if (backlightPoller.current !== xhr) return; // abbandonata dal watchdog
+            backlightPoller.current = null;
+            var ok = (xhr.status === 200);
+            if (ok) {
+                try {
+                    var d = JSON.parse(xhr.responseText);
+                    var cmds = d.commands || [];
+                    for (var i = 0; i < cmds.length; i++) {
+                        if (cmds[i].on) dashWakeScreen(); else global.turnOffScreen();
+                    }
+                } catch (e) {}
+            }
+            // Risposta arrivata dopo un'attesa vera: si riparte subito. Errore, o
+            // risposta istantanea (add-on vecchio senza long-poll): pausa, cosi'
+            // non si finisce mai in un giro stretto di richieste.
+            var quick = (Date.now() - backlightPoller.startedAt) < 1000;
+            if (ok && (!quick || (d && d.commands && d.commands.length))) backlightLongPoll();
+            else { backlightPoller.interval = ok ? 1000 : 3000; backlightPoller.restart(); }
+        };
+        xhr.open("GET", schedaWatcher.addonBase + "/api/backlight-pending?wait=25");
+        xhr.send();
+    }
     Timer {
         id: backlightPoller
-        interval: 300
+        interval: 1000
+        running: true
+        repeat: false
+        property var current: null
+        property double startedAt: 0
+        onTriggered: backlightLongPoll()
+    }
+    // Watchdog: se una richiesta resta appesa (rete caduta senza errore), la si
+    // abbandona e se ne apre una nuova.
+    Timer {
+        interval: 10000
         running: true
         repeat: true
         onTriggered: {
-            var xhr = new XMLHttpRequest();
-            xhr.onreadystatechange = function() {
-                if (xhr.readyState === XMLHttpRequest.DONE && xhr.status === 200) {
-                    try {
-                        var d = JSON.parse(xhr.responseText);
-                        var cmds = d.commands || [];
-                        for (var i = 0; i < cmds.length; i++) {
-                            if (cmds[i].on) dashWakeScreen(); else global.turnOffScreen();
-                        }
-                    } catch (e) {}
-                }
-            };
-            xhr.open("GET", schedaWatcher.addonBase + "/api/backlight-pending");
-            xhr.send();
+            if (backlightPoller.current && Date.now() - backlightPoller.startedAt > 40000) {
+                var x = backlightPoller.current;
+                backlightPoller.current = null;
+                try { x.abort(); } catch (e) {}
+                backlightLongPoll();
+            } else if (!backlightPoller.current && !backlightPoller.running) {
+                backlightLongPoll();
+            }
         }
     }
     Component {
@@ -94,13 +131,23 @@ const BLOCK = `
         property real lastHideSeq: -1
         property bool showing: false
         property string lastReportedName: ""
+        // Ultimo contenuto assegnato a schedaData (JSON): riassegnare un oggetto
+        // nuovo a ogni poll, anche identico, faceva ricostruire a SchedaPage
+        // tutta la scena ogni secondo -> crescita continua della memoria della
+        // GUI fino all'OOM (BtClass100 ucciso dal kernel, citofono riavviato).
+        property string lastDataKey: ""
         onTriggered: {
             var xhr = new XMLHttpRequest();
             xhr.onreadystatechange = function() {
                 if (xhr.readyState === XMLHttpRequest.DONE && xhr.status === 200) {
                     try {
                         var d = JSON.parse(xhr.responseText);
-                        schedaWatcher.schedaData = { background: d.background, elements: d.elements || [], buttons: d.buttons || null, name: d.name || "" };
+                        var nd = { background: d.background, elements: d.elements || [], buttons: d.buttons || null, name: d.name || "" };
+                        var ndKey = JSON.stringify(nd);
+                        if (ndKey !== schedaWatcher.lastDataKey) {
+                            schedaWatcher.lastDataKey = ndKey;
+                            schedaWatcher.schedaData = nd;
+                        }
                         schedaWatcher.duration = d.duration || 0;
                         var seq = d.showSeq || 0;
                         var hseq = d.hideSeq || 0;
@@ -138,7 +185,12 @@ const BLOCK = `
                             // nativo del citofono puo' annullare la forzatura una volta
                             // sola fatta. Riasserirla ogni secondo la contrasta finche'
                             // la scheda resta davvero visibile.
-                            global.screenState.enableState(ScreenState.ForcedNormal);
+                            // Mai durante una chiamata/apertura gestita dal firmware
+                            // (eventManager.callInProgress copre anche l'intercom):
+                            // a fine chiamata EventManager disabilita ForcedNormal e
+                            // non dobbiamo combatterlo.
+                            if (!eventManager.callInProgress)
+                                global.screenState.enableState(ScreenState.ForcedNormal);
                             var curName = schedaWatcher.schedaData.name || "scheda";
                             if (curName !== schedaWatcher.lastReportedName) {
                                 schedaWatcher.lastReportedName = curName;
